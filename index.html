@@ -186,7 +186,10 @@
   let scene = null, cw = 0, ch = 0, cols = 0, rows = 0, ox = 0, oy = 0, density = 1;
   let applyStand = null, standData = null, applyPartsLater = null, applyCustom = null;     // set below when URL or user loads a mesh
   const CUSTOM_KEY = '__custom__';
+  const DEFAULT_MODEL = 'helmet_relief.glb';
   const C = { raw: null, mesh: null, name: '', styleIdx: 0, zUp: false, yaw: 0, floor: true, gain: 1 };
+  const useDefaultModel = !Q.has('stand') && !Q.has('film') && Q.get('shoot') !== '1' && Q.get('knight') !== '1' && Q.get('parts') !== '0';
+  let waitingDefault = useDefaultModel;
 
   /** The 95 printable characters side by side, each exactly one cell. */
   function makeAtlas(cw, ch) {
@@ -244,6 +247,7 @@
     scene.camMode = S.mode; scene.userYaw = S.yaw; scene.userPitch = S.pitch; scene.showHUD = S.hud; scene.showRain = S.rain; scene.showGap = S.gap; scene.wingLook = S.wings; scene.handWings = S.wings === 7; scene.lightTurn = S.light; scene.wingDim = S.dim ? 0.58 : 1; scene.showShadows = S.shadows;
     scene.zoom = S.zoom; scene.panX = S.panX; scene.panY = S.panY;
     if (C.mesh) { scene.standYaw = C.yaw; scene.standFloor = C.floor; scene.colorGain = C.gain; }
+    if (waitingDefault) { scene.stand = '__loading__'; scene.standStage = true; scene.standFloor = C.floor; scene.standLabel = 'loading...'; }
     const t0 = performance.now();
     scene.render();
     const ms = performance.now() - t0;
@@ -394,42 +398,58 @@
     scene.standLabel = C.name;
     scene.showCreases = Q.get('creases') !== '0';
   };
+  let partsLoaded = false;
+  const loadKnightParts = () => {
+    if (partsLoaded) return;
+    partsLoaded = true;
+    for (const k in PARTS) {
+      const x = new XMLHttpRequest();
+      x.open('GET', 'meshes/' + PARTS[k][0] + '.json', false);
+      try { x.send(); if (x.status === 200) partData[k] = JSON.parse(x.responseText); } catch (e) { /* the part is not made yet */ }
+    }
+    applyParts();
+  };
   const showKnight = () => {
+    waitingDefault = false;
+    loadKnightParts();
     C.raw = null; C.mesh = null; C.name = ''; C.yaw = 0; C.zUp = false;
     scene.stand = null; scene.standStage = false; scene.standLabel = '';
     if (applyStand) applyStand();
     setMsg('');
     syncCustomUI();
   };
+  const loadModelBuffer = async (name, buf, opts) => {
+    const lower = name.toLowerCase();
+    const autoZUp = opts && opts.zUp !== undefined ? opts.zUp : lower.endsWith('.stl');
+    const raw = ModelLoader.parseRaw(name, buf);
+    if (raw.rawImages && raw.rawImages.length) {
+      setMsg('Decoding ' + raw.rawImages.length + ' texture(s)...');
+      await ModelLoader.decodeTextures(raw);
+    }
+    const mesh = ModelLoader.normalizeMesh(raw, { zUp: autoZUp });
+    waitingDefault = false;
+    C.raw = raw;
+    C.mesh = mesh;
+    C.name = name.replace(/\.[^.]+$/, '') || 'model';
+    C.zUp = autoZUp;
+    C.yaw = 0;
+    C.styleIdx = mesh.hasColor || mesh.hasTex ? 0 : 1; // auto-pick Color if model has colors/textures, else Steel
+    applyCustom();
+    if (!opts || opts.reset !== false) resetView();
+    syncCustomUI();
+    const tris = mesh.tris.toLocaleString();
+    const texCount = mesh.textures ? mesh.textures.filter(Boolean).length : 0;
+    const colorNote = texCount > 0 ? ', ' + texCount + ' tex' : mesh.hasColor ? ', colored' : '';
+    if (mesh.tris > 60000) {
+      setMsg(name + ' (' + tris + ' tris' + colorNote + ') — high-poly may run slowly on CPU.');
+    } else {
+      setMsg(name + ' (' + tris + ' tris, ' + mesh.verts.toLocaleString() + ' verts' + colorNote + ')');
+    }
+  };
   const handleModelFile = async (file) => {
     if (!file) return;
     try {
-      const buf = await file.arrayBuffer();
-      const lower = file.name.toLowerCase();
-      const autoZUp = lower.endsWith('.stl');
-      const raw = ModelLoader.parseRaw(file.name, buf);
-      if (raw.rawImages && raw.rawImages.length) {
-        setMsg('Decoding ' + raw.rawImages.length + ' texture(s)...');
-        await ModelLoader.decodeTextures(raw);
-      }
-      const mesh = ModelLoader.normalizeMesh(raw, { zUp: autoZUp });
-      C.raw = raw;
-      C.mesh = mesh;
-      C.name = file.name.replace(/\.[^.]+$/, '') || 'model';
-      C.zUp = autoZUp;
-      C.yaw = 0;
-      C.styleIdx = mesh.hasColor || mesh.hasTex ? 0 : 1; // auto-pick Color if model has colors/textures, else Steel
-      applyCustom();
-      resetView();
-      syncCustomUI();
-      const tris = mesh.tris.toLocaleString();
-      const texCount = mesh.textures ? mesh.textures.filter(Boolean).length : 0;
-      const colorNote = texCount > 0 ? ', ' + texCount + ' tex' : mesh.hasColor ? ', colored' : '';
-      if (mesh.tris > 60000) {
-        setMsg(file.name + ' (' + tris + ' tris' + colorNote + ') — high-poly may run slowly on CPU.');
-      } else {
-        setMsg(file.name + ' (' + tris + ' tris, ' + mesh.verts.toLocaleString() + ' verts' + colorNote + ')');
-      }
+      await loadModelBuffer(file.name, await file.arrayBuffer());
     } catch (err) {
       setMsg(err && err.message ? err.message : String(err), true);
     }
@@ -506,12 +526,22 @@
   };
   const partData = {};
   const applyParts = () => { for (const k in partData) scene.addMesh(k, partData[k], PARTS[k][1], PARTS[k][2]); scene.useMeshes = Q.get('parts') !== '0'; };
-  for (const k in PARTS) {
-    const x = new XMLHttpRequest();
-    x.open('GET', 'meshes/' + PARTS[k][0] + '.json', false);
-    try { x.send(); if (x.status === 200) partData[k] = JSON.parse(x.responseText); } catch (e) { /* the part is not made yet */ }
+  if (useDefaultModel) {
+    setMsg('Loading ' + DEFAULT_MODEL + '...');
+    fetch(DEFAULT_MODEL)
+      .then((r) => { if (!r.ok) throw new Error('Failed to load ' + DEFAULT_MODEL + ' (' + r.status + ')'); return r.arrayBuffer(); })
+      .then((buf) => loadModelBuffer(DEFAULT_MODEL, buf, { reset: false }))
+      .then(() => { if (frozenAt !== null) draw(); })
+      .catch((err) => {
+        waitingDefault = false;
+        loadKnightParts();
+        setMsg(err && err.message ? err.message : String(err), true);
+        if (frozenAt !== null) draw();
+      });
+  } else {
+    loadKnightParts();
   }
-  applyParts(); applyPartsLater = applyParts;
+  applyPartsLater = applyParts;
   // ?stand=helmet_a shows one generated mesh alone (meshes/helmet_a.json); ?creases=0 hides its inner contours
   const standName = Q.get('stand');
   applyStand = () => {
