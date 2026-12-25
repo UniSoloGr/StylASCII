@@ -73,6 +73,9 @@
       this.oid = new Uint16Array(n);
       this.lum = new Float32Array(n);
       this.par = new Float32Array(n * 3);
+      this.uv = new Float32Array(n * 2);
+      this.vcol = new Float32Array(n * 3);
+      this.matIdx = new Int16Array(n);
       this.glyph = new Uint8Array(n);
       this.color = new Float32Array(n * 3);
       this.gx = 0; this.gy = 0;
@@ -81,6 +84,7 @@
     clear() {
       this.depth.fill(Infinity);
       this.mat.fill(0); this.oid.fill(0); this.glyph.fill(0); this.color.fill(0);
+      this.matIdx.fill(-1);
     }
 
     /** One finished character at a projected point. */
@@ -142,6 +146,62 @@
           par[i * 3] = w0 * V[a + 4] + w1 * V[b + 4] + w2 * V[c + 4];
           par[i * 3 + 1] = w0 * V[a + 5] + w1 * V[b + 5] + w2 * V[c + 5];
           par[i * 3 + 2] = w0 * V[a + 6] + w1 * V[b + 6] + w2 * V[c + 6];
+        }
+      }
+    }
+
+    /** Triangle rasterizer with perspective-correct UV and vertex-color interpolation for colored/textured uploads. */
+    triColor(V, ia, ib, ic, mat, oid, uvArr, vcolArr, midx) {
+      const a = ia * STRIDE, b = ib * STRIDE, c = ic * STRIDE;
+      const x0 = V[a], y0 = V[a + 1], x1 = V[b], y1 = V[b + 1], x2 = V[c], y2 = V[c + 1];
+      const cols = this.cols, rows = this.rows;
+      let minX = x0 < x1 ? x0 : x1, maxX = x0 < x1 ? x1 : x0; if (x2 < minX) minX = x2; else if (x2 > maxX) maxX = x2;
+      if (!(maxX >= 0 && minX <= cols)) return;
+      const c0 = Math.max(0, Math.ceil(Math.max(minX, -1) - 0.5));
+      const c1 = Math.min(cols - 1, Math.floor(Math.min(maxX, cols + 1) - 0.5));
+      if (c0 > c1) return;
+      let minY = y0 < y1 ? y0 : y1, maxY = y0 < y1 ? y1 : y0; if (y2 < minY) minY = y2; else if (y2 > maxY) maxY = y2;
+      if (!(maxY >= 0 && minY <= rows)) return;
+      const r0 = Math.max(0, Math.ceil(Math.max(minY, -1) - 0.5));
+      const r1 = Math.min(rows - 1, Math.floor(Math.min(maxY, rows + 1) - 0.5));
+      if (r0 > r1) return;
+      const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+      if (!(Math.abs(area) > 1e-5) || !isFinite(area)) return;
+      const inv = 1 / area, e = -1e-4;
+      const depth = this.depth, par = this.par, uvOut = this.uv, vcOut = this.vcol, miOut = this.matIdx;
+      const iz0 = 1 / Math.max(V[a + 2], 0.01), iz1 = 1 / Math.max(V[b + 2], 0.01), iz2 = 1 / Math.max(V[c + 2], 0.01);
+      const u0 = uvArr ? uvArr[ia * 2] * iz0 : 0, v0 = uvArr ? uvArr[ia * 2 + 1] * iz0 : 0;
+      const u1 = uvArr ? uvArr[ib * 2] * iz1 : 0, v1 = uvArr ? uvArr[ib * 2 + 1] * iz1 : 0;
+      const u2 = uvArr ? uvArr[ic * 2] * iz2 : 0, v2 = uvArr ? uvArr[ic * 2 + 1] * iz2 : 0;
+      const rA = vcolArr ? vcolArr[ia * 3] : 1, gA = vcolArr ? vcolArr[ia * 3 + 1] : 1, bA = vcolArr ? vcolArr[ia * 3 + 2] : 1;
+      const rB = vcolArr ? vcolArr[ib * 3] : 1, gB = vcolArr ? vcolArr[ib * 3 + 1] : 1, bB = vcolArr ? vcolArr[ib * 3 + 2] : 1;
+      const rC = vcolArr ? vcolArr[ic * 3] : 1, gC = vcolArr ? vcolArr[ic * 3 + 1] : 1, bC = vcolArr ? vcolArr[ic * 3 + 2] : 1;
+      for (let r = r0; r <= r1; r++) {
+        const py = r + 0.5;
+        for (let cc = c0; cc <= c1; cc++) {
+          const px = cc + 0.5;
+          const w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) * inv;
+          const w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) * inv;
+          const w2 = 1 - w0 - w1;
+          if (w0 < e || w1 < e || w2 < e) continue;
+          const z = w0 * V[a + 2] + w1 * V[b + 2] + w2 * V[c + 2];
+          const i = r * cols + cc;
+          if (z >= depth[i]) continue;
+          depth[i] = z; this.mat[i] = mat; this.oid[i] = oid;
+          this.lum[i] = w0 * V[a + 3] + w1 * V[b + 3] + w2 * V[c + 3];
+          par[i * 3] = w0 * V[a + 4] + w1 * V[b + 4] + w2 * V[c + 4];
+          par[i * 3 + 1] = w0 * V[a + 5] + w1 * V[b + 5] + w2 * V[c + 5];
+          par[i * 3 + 2] = w0 * V[a + 6] + w1 * V[b + 6] + w2 * V[c + 6];
+          if (uvArr) {
+            const iz = w0 * iz0 + w1 * iz1 + w2 * iz2;
+            const pz = iz > 1e-8 ? 1 / iz : z;
+            uvOut[i * 2] = (w0 * u0 + w1 * u1 + w2 * u2) * pz;
+            uvOut[i * 2 + 1] = (w0 * v0 + w1 * v1 + w2 * v2) * pz;
+          }
+          vcOut[i * 3] = w0 * rA + w1 * rB + w2 * rC;
+          vcOut[i * 3 + 1] = w0 * gA + w1 * gB + w2 * gC;
+          vcOut[i * 3 + 2] = w0 * bA + w1 * bB + w2 * bC;
+          miOut[i] = midx;
         }
       }
     }
@@ -228,6 +288,7 @@
     cloth: codes('.:;!|'),
     trim: codes('-=+*#%@'),
     down: codes('.:;oO0'),
+    color: codes('-=+*#%8@$'),
   };
   const RAIN = codes('0123456789:.=+*<>|/7Z#');
   const FLOOR = codes('.:-=+*#');
@@ -252,7 +313,22 @@
   };
 
   // how a piece of a generated mesh is coloured
-  const ST = { STEEL: 1, VELVET: 2, GOLD: 3, FEATHER: 4, BLADE: 5, GLOW: 6 };
+  const ST = { STEEL: 1, VELVET: 2, GOLD: 3, FEATHER: 4, BLADE: 5, GLOW: 6, COLOR: 7 };
+  function wrapCoord(u, mode) {
+    if (mode === 33071) return clamp(u, 0, 0.999999);              // CLAMP_TO_EDGE
+    if (mode === 33648) {                                          // MIRRORED_REPEAT
+      const p = u - Math.floor(u * 0.5) * 2;
+      return p > 1 ? 2 - p : p;
+    }
+    return u - Math.floor(u);                                      // REPEAT
+  }
+  function sampleTex(tex, u, v, out) {
+    const wu = wrapCoord(u, tex.wrapS), wv = wrapCoord(v, tex.wrapT);
+    const x = Math.min(tex.width - 1, Math.max(0, (wu * tex.width) | 0));
+    const y = Math.min(tex.height - 1, Math.max(0, (wv * tex.height) | 0));
+    const q = (y * tex.width + x) * 4, d = tex.data;
+    out[0] = d[q] / 255; out[1] = d[q + 1] / 255; out[2] = d[q + 2] / 255;
+  }
   // Grey and white, and one deep red. Every material is a ramp of its own from its shadow to its light:
   // steel runs the whole way from black to white, feathers stay high, and the velvet goes from black-red to red.
   const G = (t, v) => [t, v, v, v];
@@ -280,6 +356,7 @@
     { amb: 0.12, kd: 0.74, kb: 0.20, ks: 0.05, sh: 8, kf: 0.16 },    // feather
     { amb: 0.20, kd: 0.50, kb: 0.14, ks: 0.90, sh: 36, kf: 0.22 },   // blade
     { amb: 1.00, kd: 0.00, kb: 0.00, ks: 0.00, sh: 8, kf: 0.00 },    // glow
+    { amb: 0.48, kd: 0.78, kb: 0.30, ks: 0.28, sh: 16, kf: 0.24 },   // color (sampled from texture / vertex color)
   ];
   const RAMP_VELVET = codes(':;!il|1I');
   const mix3 = (a, b, t, o) => { o[0] = a[0] + (b[0] - a[0]) * t; o[1] = a[1] + (b[1] - a[1]) * t; o[2] = a[2] + (b[2] - a[2]) * t; return o; };
@@ -348,8 +425,10 @@
       this.gap = new Uint8Array(cols * rows); this.fps = 0; this.ms = 0;
       this.charCount = 0; this.tris = 0;
       this.meshes = {};
+      this.meshRef = new Array(1024);
       this.style = new Uint8Array(1024);
       this.nextOid = OID.MESH;
+      this._emis = [0, 0, 0];
       this.wind = 0.6; this.gust = 0;          // one wind for the cape and the plume
       this.headYaw = 0; this.headPitch = 0;    // the head turns after the eye of the scene
       this.surge = 0;                          // the sword's flare: 1 at its start, fading to 0
@@ -376,6 +455,11 @@
       this.fan = new Uint8Array(1024);         // ids whose strokes fan out from a point kept in fdir
       this.useMeshes = true;        // generated parts replace the hand-built ones when they are loaded
       this.stand = null;            // name of a mesh to show alone, on a turntable
+      this.standYaw = 0;            // extra turn about y for the standalone mesh
+      this.standStage = false;      // true: show rain, floor & motes around the standalone mesh
+      this.standFloor = true;       // when standStage is true, draw the lit round floor under it
+      this.standLabel = '';         // optional title shown in the status line for a standalone mesh
+      this.colorGain = 1;           // brightness multiplier for ST.COLOR uploaded models
 
       const rng = this.rng;
       // feathers of one wing; the other is its mirror. g runs along the bones: 0..1 arm, 1..2 hand
@@ -739,22 +823,51 @@
      * styles: how each connected piece is coloured, largest piece first (the last entry serves the rest).
      * layer: which layer of the picture the part is (1 figure, 2 cape, 3 wings, 5 sword); layers keep a gap between them.
      */
+    _ensureOid(need) {
+      if (need <= this.style.length) return;
+      let cap = this.style.length;
+      while (cap < need) cap *= 2;
+      const growU8 = (a) => { const b = new Uint8Array(cap); b.set(a); return b; };
+      const growF32 = (a) => { const b = new Float32Array(cap * 2); b.set(a); return b; };
+      this.style = growU8(this.style);
+      this.layer = growU8(this.layer);
+      this.fan = growU8(this.fan);
+      this.fdir = growF32(this.fdir);
+      this.meshRef.length = cap;
+    }
+
+    /** Change the material style of every piece in a loaded mesh. */
+    setMeshStyle(name, style) {
+      const m = this.meshes[name];
+      if (!m) return;
+      for (const oid of m.oids) this.style[oid] = style;
+      for (const oid of m.oidsB) this.style[oid] = style;
+    }
+
     addMesh(name, d, styles, layer) {
       const nv = d.p.length / 3, nt = d.i.length / 3;
       const m = { name, p: Float32Array.from(d.p), n: Float32Array.from(d.n), i: Uint32Array.from(d.i), nv, nt,
         bbox: d.bbox, comps: d.comps || [], VB: new Float32Array(nv * STRIDE), LB: new Float32Array(nv * 3),
-        c: d.c ? Uint8Array.from(d.c) : new Uint8Array(nt), vc: new Uint8Array(nv), oids: [] };
+        c: d.c ? Uint8Array.from(d.c) : new Uint8Array(nt), vc: new Uint8Array(nv), oids: [],
+        uv: d.uv || null, vcol: d.vcol || null, matIdx: d.matIdx || null, mats: d.mats || null, textures: d.textures || null,
+        hasColor: !!(d.hasColor || d.vcol || d.mats), hasTex: !!(d.hasTex || (d.textures && d.uv)) };
       for (let t = 0; t < nt; t++) { const q = m.c[t]; m.vc[m.i[t * 3]] = q; m.vc[m.i[t * 3 + 1]] = q; m.vc[m.i[t * 3 + 2]] = q; }
       const pieces = Math.max(1, m.comps.length);
       styles = styles && styles.length ? styles : [ST.STEEL];
       m.oidsB = [];
+      const prev = this.meshes[name];
+      const reuse = prev && prev.oids.length === pieces && prev.oidsB.length === pieces;
+      if (!reuse) this._ensureOid(this.nextOid + pieces * 2);
       for (let q = 0; q < pieces; q++) {
         // two sets of ids: the second is for a mirrored copy, so each copy keeps its own outline and strokes
-        for (const list of [m.oids, m.oidsB]) {
-          const oid = this.nextOid++;
-          list.push(oid);
+        const lists = [m.oids, m.oidsB], prevLists = reuse ? [prev.oids, prev.oidsB] : null;
+        for (let li = 0; li < 2; li++) {
+          const oid = reuse ? prevLists[li][q] : this.nextOid++;
+          lists[li].push(oid);
           this.style[oid] = styles[Math.min(q, styles.length - 1)];
           this.layer[oid] = layer || 1;
+          this.fan[oid] = 0;
+          this.meshRef[oid] = m.hasColor || m.hasTex ? m : null;
         }
       }
       this.meshes[name] = m;
@@ -804,9 +917,13 @@
         }
       }
       const I = m.i, buf = this.buf, C = m.c, oids = X.copy ? m.oidsB : m.oids;
+      const useColor = (m.hasColor || m.hasTex) && this.style[oids[0]] === ST.COLOR;
+      const mUV = m.uv, mVC = m.vcol, mMI = m.matIdx;
       for (let t = 0, n = m.nt; t < n; t++) {
         const i0 = I[t * 3], i1 = I[t * 3 + 1], i2 = I[t * 3 + 2];
-        buf.tri(V, i0, i1, i2, M.MESH, oids[C[t]] || oids[0]);
+        const oid = oids[C[t]] || oids[0];
+        if (useColor) buf.triColor(V, i0, i1, i2, M.MESH, oid, mUV, mVC, mMI ? mMI[t] : -1);
+        else buf.tri(V, i0, i1, i2, M.MESH, oid);
         if (shadows) this._shadowTri(LB, i0, i1, i2);
       }
       this.tris += m.nt;
@@ -830,8 +947,12 @@
       const m = this.meshes[this.stand];
       if (!m) return;
       const w = Math.max(m.bbox[1][0] - m.bbox[0][0], m.bbox[1][2] - m.bbox[0][2]);
-      const s = Math.min(1.9, 3.2 / Math.max(w, 0.01));
-      this._drawMesh(m, { s, yaw: this.standYaw || 0, ty: 1.21 - s / 2 }, LM.mesh);
+      const h = Math.max(m.bbox[1][1] - m.bbox[0][1], 0.01);
+      const s = this.standStage
+        ? Math.min(2.05 / h, 3.1 / Math.max(w, 0.01))
+        : Math.min(1.9, 3.2 / Math.max(w, 0.01));
+      const ty = this.standStage && this.standFloor ? 0 : 1.21 - (s * h) / 2;
+      this._drawMesh(m, { s, yaw: this.standYaw || 0, ty }, LM.mesh);
     }
 
     // ------------------------------------------------------------ the knight
@@ -1374,8 +1495,17 @@
       this.buf.clear();
       this.tris = 0;
       if (this.stand) {
-        this._drawStand();
-        this._shadowDone();
+        if (this.standStage) {
+          this.blade.on = false;
+          if (this.showRain) this._drawRain();
+          this._drawStand();
+          this._shadowDone();
+          if (this.standFloor) this._drawFloor();
+          this._drawParticles();
+        } else {
+          this._drawStand();
+          this._shadowDone();
+        }
       } else {
         const G = this.useMeshes ? this.meshes : {};
         this.blade.on = false;
@@ -1603,6 +1733,42 @@
               const sg = this.surge;
               tone(TONE.gold, l + 0.9 * sg, C);
               g = e ? rimGlyph(b.gx, b.gy, true) : crease ? rimGlyph(b.gx, b.gy, false) : pick(RAMP.trim, 0.85); k = 1 + 0.5 * sg;
+            } else if (st === ST.COLOR) {
+              // Original model color: vertex color × material baseColor × sampled texture, lit and blooming in RGB.
+              const mr = this.meshRef[id];
+              const mi = b.matIdx[i];
+              const mat = mr && mr.mats && mi >= 0 ? mr.mats[mi] : null;
+              let ar = b.vcol[i * 3], ag = b.vcol[i * 3 + 1], ab = b.vcol[i * 3 + 2];
+              let er = 0, eg = 0, eb = 0;
+              const u = b.uv[i * 2], v = b.uv[i * 2 + 1];
+              if (mat) {
+                ar *= mat.baseColor[0]; ag *= mat.baseColor[1]; ab *= mat.baseColor[2];
+                if (mat.baseTex >= 0 && mr.textures && mr.textures[mat.baseTex]) {
+                  sampleTex(mr.textures[mat.baseTex], u, v, this._tc);
+                  ar *= this._tc[0]; ag *= this._tc[1]; ab *= this._tc[2];
+                }
+                er = mat.emisColor[0]; eg = mat.emisColor[1]; eb = mat.emisColor[2];
+                if (mat.emisTex >= 0 && mr.textures && mr.textures[mat.emisTex]) {
+                  sampleTex(mr.textures[mat.emisTex], u, v, this._emis);
+                  er *= this._emis[0]; eg *= this._emis[1]; eb *= this._emis[2];
+                }
+              }
+              const shade = clamp(0.45 + 0.85 * l, 0.45, 1.45) * this.colorGain;
+              const sp = spec * 0.25;
+              const cr = ar * shade + sp + er * 1.4;
+              const cg = ag * shade + sp + eg * 1.4;
+              const cb = ab * shade + sp + eb * 1.4;
+              // Gently lift mid-tones so colors stay vibrant on a black cell grid
+              C[0] = cr <= 0 ? 0 : Math.min(1, Math.pow(cr, 0.78));
+              C[1] = cg <= 0 ? 0 : Math.min(1, Math.pow(cg, 0.78));
+              C[2] = cb <= 0 ? 0 : Math.min(1, Math.pow(cb, 0.78));
+              const lum = clamp(0.299 * C[0] + 0.587 * C[1] + 0.114 * C[2], 0, 1);
+              if (e) { g = rimGlyph(b.gx, b.gy, true); k = 1.25; }
+              else if (crease) { g = rimGlyph(b.gx, b.gy, false); k = 1.08; }
+              else g = RAMP.color[Math.min(RAMP.color.length - 1, Math.floor(Math.pow(clamp(lum, 0, 0.999), 0.55) * RAMP.color.length))];
+              b.glyph[i] = g;
+              b.color[i * 3] = clamp(C[0] * k, 0, 1); b.color[i * 3 + 1] = clamp(C[1] * k, 0, 1); b.color[i * 3 + 2] = clamp(C[2] * k, 0, 1);
+              continue;
             } else {
               // steel: black in shadow, silver in the light, and a white sheen where a plate turns away from
               // the eye in the light, sliding along the edges as he or the eye moves
@@ -1674,7 +1840,8 @@
 
     _hud() {
       if (this.rows < 24 || this.cols < 70) return;
-      const text = 'ASCII KNIGHT   chars ' + this.charCount + '   tris ' + this.tris +
+      const title = this.stand && this.standLabel ? this.standLabel.toUpperCase() : 'ASCII KNIGHT';
+      const text = title + '   chars ' + this.charCount + '   tris ' + this.tris +
         (this.ms > 0 ? '   ' + this.ms.toFixed(1) + ' ms' : '') + (this.fps > 0 ? '   ' + Math.round(this.fps) + ' fps' : '');
       const b = this.buf, row = 1;
       let col = 2;
