@@ -68,11 +68,13 @@
   </div>
   <div class="row" id="customRow" hidden>
     <button id="matStyle" class="on">Mat: Steel</button>
+    <button id="spinToggle" class="on">Spin</button>
     <button id="upAxis">Up: Y</button>
     <button id="turn90">Turn 90°</button>
     <button id="floorToggle" class="on">Floor</button>
   </div>
   <label id="brightRow" hidden>Bright <input id="bright" type="range" min="0.4" max="2.5" step="0.05" value="1"><span id="brightV"></span></label>
+  <label id="spinRow" hidden>Spin <input id="spinSpeed" type="range" min="0" max="2" step="0.05" value="0.2"><span id="spinV"></span></label>
   <div class="row">
     <button id="flap" data-knight>Flap wings</button>
     <button id="surge" data-knight>Sword flare</button>
@@ -187,7 +189,7 @@
   let applyStand = null, standData = null, applyPartsLater = null, applyCustom = null;     // set below when URL or user loads a mesh
   const CUSTOM_KEY = '__custom__';
   const DEFAULT_MODEL = 'helmet_relief.glb';
-  const C = { raw: null, mesh: null, name: '', styleIdx: 0, zUp: false, yaw: 0, floor: true, gain: 1 };
+  const C = { raw: null, mesh: null, name: '', styleIdx: 0, zUp: false, yaw: 0, floor: true, gain: 1, spin: true, spinSpeed: 0.2 };
   const useDefaultModel = !Q.has('stand') && !Q.has('film') && Q.get('shoot') !== '1' && Q.get('knight') !== '1' && Q.get('parts') !== '0';
   let waitingDefault = useDefaultModel;
 
@@ -381,11 +383,15 @@
     $('brightRow').hidden = !(active && MAT_OPTIONS[C.styleIdx][1] === ST.COLOR);
     $('bright').value = C.gain;
     $('brightV').textContent = Math.round(C.gain * 100) + '%';
+    $('spinRow').hidden = !active;
+    $('spinSpeed').value = C.spin ? C.spinSpeed : 0;
+    $('spinV').textContent = (C.spin ? C.spinSpeed : 0).toFixed(2);
     document.querySelectorAll('[data-knight]').forEach((el) => { el.hidden = active; });
     $('matStyle').textContent = 'Mat: ' + MAT_OPTIONS[C.styleIdx][0];
     $('upAxis').textContent = 'Up: ' + (C.zUp ? 'Z' : 'Y');
     $('upAxis').classList.toggle('on', C.zUp);
     $('floorToggle').classList.toggle('on', C.floor);
+    $('spinToggle').classList.toggle('on', C.spin);
   };
   applyCustom = () => {
     if (!C.mesh || !scene) return;
@@ -481,6 +487,17 @@
   };
   $('floorToggle').onclick = () => {
     C.floor = !C.floor;
+    syncCustomUI();
+  };
+  $('spinToggle').onclick = () => {
+    C.spin = !C.spin;
+    if (C.spin && C.spinSpeed === 0) C.spinSpeed = 0.20;
+    syncCustomUI();
+  };
+  $('spinSpeed').oninput = () => {
+    const v = +$('spinSpeed').value;
+    C.spinSpeed = v;
+    C.spin = v > 0;
     syncCustomUI();
   };
   $('bright').oninput = () => {
@@ -646,7 +663,10 @@
   function frame(now) {
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
-    if (!S.paused) scene.advance(dt);
+    if (!S.paused) {
+      scene.advance(dt);
+      if (C.mesh && C.spin && C.spinSpeed > 0 && !drag) C.yaw = (C.yaw + dt * C.spinSpeed) % (Math.PI * 2);
+    }
     scene.shadowEvery = 2;                    // live: half of the shadow map each frame (stills and films draw it whole)
     draw();
     shown++;
