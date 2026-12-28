@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ASCII Knight</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: grab; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; }
   canvas:active { cursor: grabbing; }
   #panel {
     position: fixed; left: 14px; bottom: 14px; padding: 10px 12px; width: 262px;
@@ -45,6 +45,13 @@
   }
   #dropzone.on { display: grid; }
   #fail { position: fixed; inset: 0; display: none; place-items: center; color: #a6a6a6; font: 14px monospace; }
+  @media (pointer: coarse) {
+    #menuToggle { padding: 10px 14px 12px; font-size: 16px; }
+    #panel { width: min(290px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); overflow-y: auto; padding: 12px 14px; font-size: 12px; }
+    #panel button { padding: 7px 11px; }
+    #panel label { grid-template-columns: 76px 1fr 38px; min-height: 28px; }
+    #panel input[type=range] { height: 24px; }
+  }
 </style>
 </head>
 <body>
@@ -337,12 +344,55 @@
     else if (e.key === '-' || e.key === '_') { const c = centre(); zoomAt(S.zoom / 1.25, c[0], c[1]); }
     else if (e.key === '0') resetView();
   });
-  let drag = null;
+  const pointers = new Map();
+  let drag = null, pinch = null;
+  const twoPointers = () => {
+    const it = pointers.values();
+    return [it.next().value, it.next().value];
+  };
+  const syncGesture = () => {
+    if (pointers.size === 0) {
+      drag = null;
+      pinch = null;
+    } else if (pointers.size === 1) {
+      const p = pointers.values().next().value;
+      drag = { x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch, panX: S.panX, panY: S.panY, move: p.move };
+      pinch = null;
+    } else {
+      const [a, b] = twoPointers();
+      drag = null;
+      pinch = {
+        dist: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
+        mx: (a.x + b.x) / 2,
+        my: (a.y + b.y) / 2,
+      };
+    }
+  };
   canvas.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY, yaw: S.yaw, pitch: S.pitch, panX: S.panX, panY: S.panY, move: e.button !== 0 || e.shiftKey };
+    const move = e.pointerType !== 'touch' && (e.button !== 0 || e.shiftKey);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, move });
+    syncGesture();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* a made-up pointer in the self test */ }
   });
   canvas.addEventListener('pointermove', (e) => {
+    const p = pointers.get(e.pointerId);
+    if (!p) return;
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (pointers.size >= 2 && pinch) {
+      const [a, b] = twoPointers();
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      const dist = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y));
+      const dpr = window.devicePixelRatio || 1, k = scene.unitRows;
+      S.panX -= (mx - pinch.mx) * dpr / cw / 2 / k;
+      S.panY += (my - pinch.my) * dpr / ch / k;
+      clampPan();
+      zoomAt(S.zoom * (dist / pinch.dist), mx, my);
+      pinch.mx = mx;
+      pinch.my = my;
+      pinch.dist = dist;
+      return;
+    }
     if (!drag) return;
     if (drag.move) {
       // move the picture: as far as the pointer went, in the scene's own units
@@ -354,7 +404,13 @@
     S.yaw = drag.yaw - (e.clientX - drag.x) * 0.006 / Math.sqrt(S.zoom);
     S.pitch = Math.max(-0.45, Math.min(0.9, drag.pitch + (e.clientY - drag.y) * 0.004 / Math.sqrt(S.zoom)));
   });
-  canvas.addEventListener('pointerup', () => { drag = null; });
+  const endPointer = (e) => {
+    if (!pointers.delete(e.pointerId)) return;
+    syncGesture();
+  };
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('lostpointercapture', endPointer);
   addEventListener('resize', layout);
 
   // ---- run
@@ -665,7 +721,7 @@
     last = now;
     if (!S.paused) {
       scene.advance(dt);
-      if (C.mesh && C.spin && C.spinSpeed > 0 && !drag) C.yaw = (C.yaw + dt * C.spinSpeed) % (Math.PI * 2);
+      if (C.mesh && C.spin && C.spinSpeed > 0 && pointers.size === 0) C.yaw = (C.yaw + dt * C.spinSpeed) % (Math.PI * 2);
     }
     scene.shadowEvery = 2;                    // live: half of the shadow map each frame (stills and films draw it whole)
     draw();
