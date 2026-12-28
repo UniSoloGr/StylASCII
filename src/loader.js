@@ -1,4 +1,4 @@
-// Zero-dependency 3D model loader for ASCII Knight.
+// Zero-dependency 3D model loader for StylASCII.
 // Parses .json (tools/bl_export.py format), .obj, .stl (ASCII & binary), and uncompressed .glb
 // into the normalized triangle-list format that AsciiKnight.Scene.addMesh() expects.
 // No DOM in this file: the page and Node tests both load it.

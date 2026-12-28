@@ -1,6 +1,6 @@
-# ASCII Knight
+# StylASCII
 
-3D ASCII renderer in the browser (WebGL2, zero dependencies, no build step). View the built-in winged knight or upload your own 3D model.
+3D ASCII renderer in the browser (WebGL2, zero dependencies, no build step). View the default 3D model or upload your own.
 
 ## Run locally
 
@@ -32,7 +32,7 @@ Supported formats:
 | Right-drag / Shift-drag | Pan view |
 | Double-click or `0` | Reset view |
 | `Space` | Pause |
-| `F` / `S` | Flap wings / sword flare (knight mode) |
+| `F` / `S` | Flap wings / sword flare (built-in knight scene) |
 
 When a custom model is loaded, the menu offers:
 - **Mat** — switch between `Color` (when the model has colors/textures), `Steel`, `Velvet`, `Gold`, `Feather`, and `Blade`
@@ -40,7 +40,8 @@ When a custom model is loaded, the menu offers:
 - **Up: Y / Z** — toggle up-axis orientation
 - **Turn 90°** — rotate around the vertical axis
 - **Floor** — show or hide the lit floor disc
-- **Knight** — switch back to the knight
+- **Spin** — toggle turntable rotation and adjust spin speed
+- **Knight** — switch to the built-in knight scene
 
 ## Terminal render
 
