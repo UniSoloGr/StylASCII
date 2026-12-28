@@ -191,7 +191,7 @@
   gl.uniform1i(U.uCells, 0); gl.uniform1i(U.uGlow, 1); gl.uniform1i(U.uAtlas, 2);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 
-  const FONT = '"Cascadia Mono", "Cascadia Code", Consolas, "Lucida Console", "Courier New", monospace';
+  const FONT = '"Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, Menlo, "Roboto Mono", "Lucida Console", "Courier New", monospace';
   let scene = null, cw = 0, ch = 0, cols = 0, rows = 0, ox = 0, oy = 0, density = 1;
   let applyStand = null, standData = null, applyPartsLater = null, applyCustom = null;     // set below when URL or user loads a mesh
   const CUSTOM_KEY = '__custom__';
@@ -207,10 +207,11 @@
     const g = cv.getContext('2d');
     g.fillStyle = '#000'; g.fillRect(0, 0, cv.width, cv.height);
     // size the font so that one advance is exactly one cell
-    g.font = '600 100px ' + FONT;
+    const weight = cw <= 10 ? '700 ' : '600 ';
+    g.font = weight + '100px ' + FONT;
     const ratio = g.measureText('0').width / 100 || 0.6;
     const size = cw / ratio;
-    g.font = '600 ' + size + 'px ' + FONT;
+    g.font = weight + size + 'px ' + FONT;
     const m = g.measureText('Mg|');
     const asc = m.fontBoundingBoxAscent || size * 0.8, desc = m.fontBoundingBoxDescent || size * 0.2;
     const base = Math.round((ch - (asc + desc)) / 2 + asc);
@@ -220,6 +221,18 @@
       g.fillText(String.fromCharCode(32 + i), i * cw, base);
       g.restore();
     }
+    // Lift faint anti-aliased stroke coverage so small cells and thin mobile fallback fonts stay bright.
+    const gamma = cw <= 10 ? 0.55 : cw <= 14 ? 0.78 : 0.9;
+    const img = g.getImageData(0, 0, cv.width, cv.height);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const v = d[i];
+      if (v > 0 && v < 255) {
+        const b = Math.min(255, Math.round(Math.pow(v / 255, gamma) * 255));
+        d[i] = d[i + 1] = d[i + 2] = b;
+      }
+    }
+    g.putImageData(img, 0, 0);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, atlasTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
@@ -315,7 +328,8 @@
     zoomAt(S.zoom * Math.exp(-d * 0.0016), e.clientX, e.clientY);
   }, { passive: false });
   zoomEl.oninput = () => { const c = centre(); zoomAt(Math.exp(+zoomEl.value), c[0], c[1]); };
-  const resetView = () => { S.zoom = 1; S.panX = 0; S.panY = 0; S.yaw = 0; S.pitch = 0; labels(); };
+  let velYaw = 0, velPitch = 0;
+  const resetView = () => { S.zoom = 1; S.panX = 0; S.panY = 0; S.yaw = 0; S.pitch = 0; velYaw = 0; velPitch = 0; labels(); };
   $('reset').onclick = resetView;
   canvas.addEventListener('dblclick', resetView);
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -346,21 +360,32 @@
   });
   const pointers = new Map();
   let drag = null, pinch = null;
+  let samples = [];
+  let tapCandidate = null, lastTap = null, hadPinch = false;
+  const clampPitch = (p) => Math.max(-0.45, Math.min(0.9, p));
   const twoPointers = () => {
     const it = pointers.values();
     return [it.next().value, it.next().value];
   };
+  const pushSample = (t) => {
+    samples.push({ yaw: S.yaw, pitch: S.pitch, t });
+    const cutoff = t - 100;
+    while (samples.length > 2 && samples[0].t < cutoff) samples.shift();
+  };
   const syncGesture = () => {
+    samples = [];
     if (pointers.size === 0) {
       drag = null;
       pinch = null;
     } else if (pointers.size === 1) {
       const p = pointers.values().next().value;
-      drag = { x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch, panX: S.panX, panY: S.panY, move: p.move };
+      drag = { x: p.x, y: p.y, yaw: S.yaw, pitch: S.pitch, panX: S.panX, panY: S.panY, move: p.move, touch: p.touch };
       pinch = null;
     } else {
       const [a, b] = twoPointers();
       drag = null;
+      hadPinch = true;
+      tapCandidate = null;
       pinch = {
         dist: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
         mx: (a.x + b.x) / 2,
@@ -369,9 +394,20 @@
     }
   };
   canvas.addEventListener('pointerdown', (e) => {
-    const move = e.pointerType !== 'touch' && (e.button !== 0 || e.shiftKey);
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, move });
+    const touch = e.pointerType === 'touch';
+    const move = !touch && (e.button !== 0 || e.shiftKey);
+    // Catching the model stops any active inertia immediately.
+    velYaw = 0;
+    velPitch = 0;
+    if (pointers.size === 0) {
+      hadPinch = false;
+      tapCandidate = touch ? { x: e.clientX, y: e.clientY, t: performance.now(), moved: false } : null;
+    } else {
+      tapCandidate = null;
+    }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, move, touch });
     syncGesture();
+    if (drag && !drag.move) pushSample(performance.now());
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* a made-up pointer in the self test */ }
   });
   canvas.addEventListener('pointermove', (e) => {
@@ -379,6 +415,7 @@
     if (!p) return;
     p.x = e.clientX;
     p.y = e.clientY;
+    if (tapCandidate && Math.hypot(p.x - tapCandidate.x, p.y - tapCandidate.y) > 10) tapCandidate.moved = true;
     if (pointers.size >= 2 && pinch) {
       const [a, b] = twoPointers();
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
@@ -401,11 +438,48 @@
       clampPan();
       return;
     }
-    S.yaw = drag.yaw - (e.clientX - drag.x) * 0.006 / Math.sqrt(S.zoom);
-    S.pitch = Math.max(-0.45, Math.min(0.9, drag.pitch + (e.clientY - drag.y) * 0.004 / Math.sqrt(S.zoom)));
+    const baseSens = drag.touch ? Math.max(0.006, 2.8 / Math.max(320, canvas.clientWidth)) : 0.006;
+    const zScale = Math.sqrt(S.zoom);
+    S.yaw = drag.yaw - (e.clientX - drag.x) * baseSens / zScale;
+    S.pitch = clampPitch(drag.pitch + (e.clientY - drag.y) * (baseSens * 2 / 3) / zScale);
+    pushSample(performance.now());
   });
   const endPointer = (e) => {
-    if (!pointers.delete(e.pointerId)) return;
+    const p = pointers.get(e.pointerId);
+    if (!p) return;
+    const now = performance.now();
+    const isCleanUp = e.type === 'pointerup';
+    const wasLast = pointers.size === 1;
+    const wasRotate = drag && !drag.move;
+    const releaseSamples = samples;
+    pointers.delete(e.pointerId);
+    if (isCleanUp && wasLast) {
+      // Double-tap to reset view on touch (since touch-action: none can suppress dblclick).
+      if (tapCandidate && !tapCandidate.moved && !hadPinch && (now - tapCandidate.t) < 260) {
+        if (lastTap && (now - lastTap.t) < 300 && Math.hypot(tapCandidate.x - lastTap.x, tapCandidate.y - lastTap.y) < 30) {
+          lastTap = null;
+          tapCandidate = null;
+          syncGesture();
+          resetView();
+          return;
+        }
+        lastTap = { x: tapCandidate.x, y: tapCandidate.y, t: now };
+      } else if (wasRotate && releaseSamples.length >= 2) {
+        // Carry over swipe velocity as natural inertia when the finger lifts while moving.
+        const first = releaseSamples[0], last = releaseSamples[releaseSamples.length - 1];
+        const dtMs = last.t - first.t;
+        if (dtMs >= 8 && (now - last.t) < 90) {
+          const dtSec = dtMs / 1000;
+          const vy = (last.yaw - first.yaw) / dtSec;
+          const vp = (last.pitch - first.pitch) / dtSec;
+          if (Math.hypot(vy, vp) > 0.15) {
+            velYaw = Math.max(-10, Math.min(10, vy));
+            velPitch = Math.max(-5, Math.min(5, vp));
+          }
+        }
+      }
+      tapCandidate = null;
+    }
     syncGesture();
   };
   canvas.addEventListener('pointerup', endPointer);
@@ -719,9 +793,21 @@
   function frame(now) {
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
+    if (pointers.size === 0 && (velYaw !== 0 || velPitch !== 0)) {
+      S.yaw += velYaw * dt;
+      const nextPitch = clampPitch(S.pitch + velPitch * dt);
+      if (nextPitch !== S.pitch + velPitch * dt) velPitch = 0;
+      S.pitch = nextPitch;
+      const damp = Math.exp(-dt * 4.2);
+      velYaw *= damp;
+      velPitch *= damp;
+      if (Math.abs(velYaw) < 0.004) velYaw = 0;
+      if (Math.abs(velPitch) < 0.004) velPitch = 0;
+    }
     if (!S.paused) {
       scene.advance(dt);
-      if (C.mesh && C.spin && C.spinSpeed > 0 && pointers.size === 0) C.yaw = (C.yaw + dt * C.spinSpeed) % (Math.PI * 2);
+      const coasting = Math.abs(velYaw) > 0.05 || Math.abs(velPitch) > 0.05;
+      if (C.mesh && C.spin && C.spinSpeed > 0 && pointers.size === 0 && !coasting) C.yaw = (C.yaw + dt * C.spinSpeed) % (Math.PI * 2);
     }
     scene.shadowEvery = 2;                    // live: half of the shadow map each frame (stills and films draw it whole)
     draw();
